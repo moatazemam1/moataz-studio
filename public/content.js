@@ -4,6 +4,39 @@ function showProject(id){const p=data.projects.find(x=>x.id===id);if(!p)return;c
 window.showProject=showProject;const gallery=q('.projects');gallery.replaceChildren();data.projects.forEach(p=>{const b=document.createElement('button'),im=document.createElement('img'),span=document.createElement('span'),small=document.createElement('small');im.src=p.cover||s.logo;im.alt=p.title;im.loading='lazy';span.textContent=p.title;small.textContent=p.category;span.append(small);b.append(im,span);b.onclick=()=>showProject(p.id);gallery.append(b)});
 // Four-corner projective mapping keeps the image inside its filmed frame.
 function matrix(points,w,h,bh){let a=[];for(let i=0;i<4;i++){const [u,v]=[[0,0],[1,0],[1,1],[0,1]][i],x=points[i][0]*w,y=points[i][1]*h;a.push([u,v,1,0,0,0,-u*x,-v*x,x],[0,0,0,u,v,1,-u*y,-v*y,y])}for(let c=0;c<8;c++){let best=c;for(let r=c+1;r<8;r++)if(Math.abs(a[r][c])>Math.abs(a[best][c]))best=r;[a[c],a[best]]=[a[best],a[c]];if(Math.abs(a[c][c])<1e-9)return null;let div=a[c][c];for(let k=c;k<9;k++)a[c][k]/=div;for(let r=0;r<8;r++)if(r!==c){let v=a[r][c];for(let k=c;k<9;k++)a[r][k]-=v*a[c][k]}}let m=a.map(r=>r[8]);return `matrix3d(${m[0]/100},${m[3]/100},0,${m[6]/100},${m[1]/bh},${m[4]/bh},0,${m[7]/bh},0,0,1,0,${m[2]},${m[5]},0,1)`}
-const layer=document.createElement('div');layer.id='wallCovers';q('#stage').append(layer);const mapped=data.walls.filter(w=>data.projects.some(p=>p.id===w.projectId&&p.cover)).map(w=>{const p=data.projects.find(p=>p.id===w.projectId),b=document.createElement('button'),im=document.createElement('img');b.className='wallCover';b.setAttribute('aria-label',p?.title||'Project');im.src=p?.cover||s.logo;im.alt='';b.append(im);b.onclick=()=>showProject(w.projectId);layer.append(b);const pp=w.keys[Math.floor(w.keys.length/2)].points,dist=(a,z)=>Math.hypot((a[0]-z[0])*1920,(a[1]-z[1])*1080),bh=100*(dist(pp[0],pp[3])+dist(pp[1],pp[2]))/(dist(pp[0],pp[1])+dist(pp[3],pp[2]));b.style.height=bh+'px';return {w,b,bh,keys:[...w.keys].sort((a,b)=>a.time-b.time)}});
-window.updateWalls=t=>{const rect=q('#stage').getBoundingClientRect();mapped.forEach(({w,b,bh,keys})=>{b.hidden=t<w.from||t>w.to||!keys.length;if(b.hidden)return;let a=keys[0],z=keys[keys.length-1];for(let i=0;i<keys.length-1;i++)if(t>=keys[i].time&&t<=keys[i+1].time){a=keys[i];z=keys[i+1];break}let f=a===z?0:Math.max(0,Math.min(1,(t-a.time)/(z.time-a.time))),pts=a.points.map((p,i)=>p.map((n,j)=>n+(z.points[i][j]-n)*f));const m=matrix(pts,rect.width,rect.height,bh);if(m)b.style.transform=m;else b.hidden=true})};window.updateWalls(0);
-q('#project').addEventListener('close',()=>q('#project').querySelectorAll('video').forEach(v=>v.pause()));const script=document.createElement('script');script.src='/journey.js?v=6';document.body.append(script)})();
+const stage=q('#stage'),layer=document.createElement('div');layer.id='wallCovers';stage.append(layer);
+const projectsById=new Map(data.projects.map(p=>[p.id,p]));
+const mapped=[];
+for(const w of data.walls){
+  const p=projectsById.get(w.projectId);
+  const cover=p?.cover||p?.media?.find(m=>m.type==='image')?.src;
+  const keys=(w.keys||[]).filter(k=>Number.isFinite(k.time)&&k.points?.length===4&&k.points.every(pt=>pt.length===2&&pt.every(Number.isFinite))).sort((a,b)=>a.time-b.time);
+  if(!p||!cover||!keys.length)continue;
+  const pp=keys[Math.floor(keys.length/2)].points;
+  const dist=(a,z)=>Math.hypot((a[0]-z[0])*1920,(a[1]-z[1])*1080);
+  const width=dist(pp[0],pp[1])+dist(pp[3],pp[2]),height=dist(pp[0],pp[3])+dist(pp[1],pp[2]);
+  if(width<=0||height<=0)continue;
+  const b=document.createElement('button'),im=document.createElement('img'),bh=100*height/width;
+  b.type='button';b.className='wallCover';b.hidden=true;b.setAttribute('aria-label',p.title||'Project');
+  im.src=cover;im.alt='';b.append(im);b.onclick=()=>showProject(w.projectId);layer.append(b);b.style.height=bh+'px';
+  mapped.push({w,b,bh,keys});
+}
+function cornersAt(keys,t){
+  if(t<=keys[0].time)return keys[0].points;
+  if(t>=keys[keys.length-1].time)return keys[keys.length-1].points;
+  let lo=0,hi=keys.length-1;
+  while(hi-lo>1){const mid=(lo+hi)>>1;if(keys[mid].time<=t)lo=mid;else hi=mid}
+  const a=keys[lo],z=keys[hi],f=(t-a.time)/(z.time-a.time);
+  return a.points.map((p,i)=>p.map((n,j)=>n+(z.points[i][j]-n)*f));
+}
+window.updateWalls=t=>{
+  const rect=stage.getBoundingClientRect(),eps=0.000015;
+  for(const {w,b,bh,keys} of mapped){
+    if(t<w.from-eps||t>w.to+eps||!rect.width||!rect.height){b.hidden=true;continue}
+    const m=matrix(cornersAt(keys,t),rect.width,rect.height,bh);
+    if(!m){b.hidden=true;continue}
+    b.style.transform=m;b.hidden=false;
+  }
+};
+window.updateWalls(0);
+q('#project').addEventListener('close',()=>q('#project').querySelectorAll('video').forEach(v=>v.pause()));const script=document.createElement('script');script.src='/journey.js?v=7';document.body.append(script)})();
